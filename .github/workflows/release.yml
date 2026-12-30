@@ -1,0 +1,32 @@
+# A tag like v0.2.0 builds livedesk.exe from the source, signs a proof that it was built here, and puts
+# both into a draft release. Try the exe out, then publish the draft.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write # makes the draft
+      id-token: write # signs the proof
+      attestations: write # stores it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: target/release/livedesk.exe
+      - name: Make the draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $hash = (Get-FileHash target/release/livedesk.exe -Algorithm SHA256).Hash.ToLower()
+          gh release create $env:TAG target/release/livedesk.exe --draft --verify-tag --title "LiveDesk $($env:TAG.TrimStart('v'))" --notes "SHA-256: ``$hash``"

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="LiveDesk: two windows, each with a mouse pointer of its own">
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#3b4a63"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <path id="arrow" d="M2.7 2.7 20.4 9.1 11.6 11.6 9.1 20.4Z" stroke-linejoin="round"/>
+  </defs>
+  <rect width="128" height="128" rx="29" fill="url(#back)"/>
+  <!-- Claude's window, behind -->
+  <g transform="translate(48 21)">
+    <rect width="62" height="50" rx="7" fill="#f8fafc"/>
+    <path d="M0 7a7 7 0 0 1 7-7h48a7 7 0 0 1 7 7v4.5H0z" fill="#cbd5e1"/>
+  </g>
+  <!-- your window, in front -->
+  <g transform="translate(17 51)">
+    <rect x="-2.5" y="-2.5" width="71" height="59" rx="9.5" fill="#1e293b"/>
+    <rect width="66" height="54" rx="7" fill="#64748b"/>
+    <path d="M0 7a7 7 0 0 1 7-7h52a7 7 0 0 1 7 7v4.5H0z" fill="#94a3b8"/>
+  </g>
+  <g transform="translate(76 34) scale(1.42)">
+    <use href="#arrow" fill="#fff" stroke="#fff" stroke-width="7.2"/>
+    <use href="#arrow" fill="#d97757" stroke="#d97757" stroke-width="3.6"/>
+  </g>
+  <g transform="translate(35 68) scale(1.42)">
+    <use href="#arrow" fill="#0f172a" stroke="#0f172a" stroke-width="7.2"/>
+    <use href="#arrow" fill="#fff" stroke="#fff" stroke-width="3.6"/>
+  </g>
+</svg>
