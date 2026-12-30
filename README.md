@@ -9,7 +9,7 @@
     <a href="https://github.com/Daniel-Geron/livedesk/releases"><img src="https://img.shields.io/github/downloads/Daniel-Geron/livedesk/total?color=d97757&style=flat-square" alt="Downloads"></a>
     <img src="https://img.shields.io/badge/platform-Windows%2011-333?style=flat-square" alt="Windows 11">
     <img src="https://img.shields.io/badge/made%20with-Rust-333?style=flat-square&logo=rust" alt="Made with Rust">
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/Daniel-Geron/livedesk?color=333&style=flat-square" alt="License: MIT"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-333?style=flat-square" alt="License: MIT"></a>
   </p>
 
   <p>
