@@ -5,11 +5,11 @@
   <p>Claude clicks, types and reads in one window while you go on working in another.<br>Your pointer doesn't move and your window keeps the focus.</p>
 
   <p>
-    <a href="https://github.com/Daniel-Geron/livedesk/releases/latest"><img src="https://img.shields.io/github/v/release/Daniel-Geron/livedesk?style=flat-square&color=d97757" alt="Latest release"></a>
-    <a href="https://github.com/Daniel-Geron/livedesk/releases"><img src="https://img.shields.io/github/downloads/Daniel-Geron/livedesk/total?style=flat-square&color=d97757" alt="Downloads"></a>
+    <a href="https://github.com/Daniel-Geron/livedesk/releases/latest"><img src="https://img.shields.io/github/v/release/Daniel-Geron/livedesk?color=d97757&style=flat-square" alt="Latest release"></a>
+    <a href="https://github.com/Daniel-Geron/livedesk/releases"><img src="https://img.shields.io/github/downloads/Daniel-Geron/livedesk/total?color=d97757&style=flat-square" alt="Downloads"></a>
     <img src="https://img.shields.io/badge/platform-Windows%2011-333?style=flat-square" alt="Windows 11">
     <img src="https://img.shields.io/badge/made%20with-Rust-333?style=flat-square&logo=rust" alt="Made with Rust">
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/Daniel-Geron/livedesk?style=flat-square&color=333" alt="License: MIT"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Daniel-Geron/livedesk?color=333&style=flat-square" alt="License: MIT"></a>
   </p>
 
   <p>
@@ -191,7 +191,7 @@ It's a single Rust program without a framework: about 5,600 lines in [`src`](src
 ## Privacy and safety
 
 - **LiveDesk doesn't use the internet and saves nothing.** But what Claude looks at or reads goes to Claude, like everything else you show it. Claude can look at any open window, so close what it shouldn't see.
-- **It works in your real programs, with your real accounts.** Claude asks before it uses a tool, unless you've allowed it. Watch it when something gets sent, bought, deleted or published.
+- **It works in your real programs, with your real accounts.** Claude asks before it uses a tool, unless your settings let it go ahead without asking. Watch it when something gets sent, bought, deleted or published.
 - **Web pages can try to trick an AI** with text that's written to give it orders. Keep an eye on the orange arrow on pages you don't trust.
 - **It doesn't record what you type.** To notice that you're switching windows, it listens for mouse clicks and a few keys (Enter, Ctrl, Alt, Windows, Print Screen) while Claude is working, and up to half a minute after. Of your other keys it only knows when you last pressed one, not which.
 - **Passwords:** what's in a password field is left out of the text Claude gets.
