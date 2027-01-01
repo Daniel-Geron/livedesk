@@ -46,16 +46,20 @@ pub fn title_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize]).chars().filter(|c| !is_invisible(*c)).collect()
 }
 
-/// The program's name, like "firefox".
-pub fn app_of(h: HWND) -> String {
+/// The whole path of a window's program, or nothing if Windows won't say.
+pub fn path_of(h: HWND) -> String {
     unsafe {
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_of(h)) else { return "?".into() };
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_of(h)) else { return String::new() };
         let (mut b, mut n) = ([0u16; 1024], 1024);
         let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok();
         let _ = CloseHandle(p);
-        let path = String::from_utf16_lossy(&b[..if ok { n as usize } else { 0 }]);
-        std::path::Path::new(&path).file_stem().map_or("?".into(), |s| s.to_string_lossy().into_owned())
+        String::from_utf16_lossy(&b[..if ok { n as usize } else { 0 }])
     }
+}
+
+/// The program's name, like "firefox".
+pub fn app_of(h: HWND) -> String {
+    std::path::Path::new(&path_of(h)).file_stem().map_or("?".into(), |s| s.to_string_lossy().into_owned())
 }
 
 /// Whether a program runs as administrator while Claude doesn't. Then nobody can tell what the user
@@ -161,6 +165,16 @@ pub fn gone(h: HWND) -> bool {
 
 pub fn minimized(h: HWND) -> bool {
     unsafe { IsIconic(h) }.as_bool()
+}
+
+/// Whether this is a window of its own with a title bar, as programs and dialogs have.
+pub fn is_framed(h: HWND) -> bool {
+    has_title_bar(h) && !ex_style(h).contains(WS_EX_TOOLWINDOW) && unsafe { GetAncestor(h, GA_PARENT) == GetDesktopWindow() }
+}
+
+/// Whether the taskbar has a button for a window.
+pub fn has_button(h: HWND) -> bool {
+    unsafe { IsWindowVisible(h) }.as_bool() && is_framed(h) && !cloaked(h) && first_owner(h) == h
 }
 
 /// The windows a person would name when asked what's open.
@@ -444,6 +458,11 @@ pub fn count_border(h: HWND, on: bool) {
 /// Whether a window was opened by another one, directly or by one of its dialogs.
 pub fn belongs_to(h: HWND, top: HWND) -> bool {
     std::iter::successors(Some(h), |h| unsafe { GetWindow(*h, GW_OWNER) }.ok()).skip(1).take(20).any(|o| o == top)
+}
+
+/// The window that a dialog belongs to in the end, or the window itself.
+pub fn first_owner(h: HWND) -> HWND {
+    unsafe { GetAncestor(h, GA_ROOTOWNER) }
 }
 
 /// Menus, drop-downs and dialogs that belong to a window, the front one first.

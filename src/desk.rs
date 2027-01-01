@@ -4,7 +4,7 @@ use crate::picture::{Frame, Grid};
 use crate::page::{self, Page};
 use crate::uia::{self, short, Control, Uia};
 use crate::user::{self, User};
-use crate::{input, pointer, start, win};
+use crate::{input, pointer, start, taskbar, win};
 use serde_json::Value;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -449,6 +449,7 @@ impl Work {
     fn let_go(&mut self) {
         self.live = None;
         pointer::leave(self.h);
+        input::leave(self.h);
         self.put_back();
         let front = win::is_part_of(unsafe { GetForegroundWindow() }, self.h);
         if self.was_minimized && !front {
@@ -474,6 +475,8 @@ pub struct Desk {
     works: Vec<Work>,
     uia: Option<Uia>,
     user: User,
+    /// Where the user's pointer was the last time livedesk looked.
+    mouse: POINT,
     /// Things that fit a name equally well, and where they are on the screen.
     fitting: Vec<(String, POINT)>,
 }
@@ -501,14 +504,29 @@ impl Desk {
         Duration::from_millis(if self.works.is_empty() { 3_600_000 } else { 200 })
     }
 
-    /// Lets go of windows that haven't been used for a while (or of all of them), and keeps an eye on
+    /// Where the user's pointer was the last time and where it is now, if that's somewhere else.
+    fn notice_the_mouse(&mut self) -> Option<[POINT; 2]> {
+        let places = [std::mem::replace(&mut self.mouse, user::mouse()), self.mouse];
+        (places[0] != places[1]).then(|| {
+            input::user_moved(places);
+            places
+        })
+    }
+
+    /// Lets go of windows that haven't been used for a while (or of all of them, when livedesk ends), and keeps an eye on
     /// the others.
     pub fn tidy(&mut self, all: bool) {
         let front = unsafe { GetForegroundWindow() };
+        let moved = self.notice_the_mouse();
+        let under = |p: POINT| win::root(unsafe { WindowFromPoint(p) });
         self.works.retain_mut(|w| {
             if all || win::gone(w.h) || w.used.elapsed() > IDLE {
                 w.let_go();
                 return false;
+            }
+            // Two pointers in one window would confuse the program, and the user's comes first.
+            if moved.is_some_and(|places| places.map(under).contains(&w.h)) {
+                input::leave(w.h);
             }
             // Once people can see it, it belongs where they had it.
             if w.moved.is_some_and(|(from, _)| win::root(front) == w.h || win::seen_at(w.h, &from) > 0) {
@@ -519,6 +537,9 @@ impl Desk {
         });
         if self.works.is_empty() {
             self.uia = None;
+        }
+        if all {
+            self.user.finish();
         }
     }
 
@@ -549,8 +570,10 @@ impl Desk {
 
     /// Does something and then lets the user's side rest. Also says what came to the front by itself.
     fn watching_the_user<T>(&mut self, what: impl FnOnce(&mut Desk) -> Result<T, String>) -> Result<(T, Vec<String>), String> {
+        self.notice_the_mouse();
         let result = catch_unwind(AssertUnwindSafe(|| what(self)));
         let news = self.user.end();
+        self.mouse = user::mouse();
         Ok((result.unwrap_or_else(|e| resume_unwind(e))?, news))
     }
 
@@ -598,7 +621,7 @@ impl Desk {
             let mut look = desk.works[i].snap()?;
             desk.works[i].page = Some(Page::default()); // so that the first one counts as new
             desk.works[i].settle(&mut look, &AT_THE_END)?;
-            input::stop_blinking(h);
+            taskbar::stop_blinking(h);
             match steps {
                 Some(steps) => desk.take_steps(i, steps, None),
                 None => desk.show(i, None, a["controls"].as_bool().unwrap_or(false)),
@@ -641,7 +664,7 @@ impl Desk {
                 }
             }
             // A program that isn't let to the front makes its taskbar button blink instead.
-            ours.iter().for_each(|w| input::stop_blinking(w.0));
+            ours.iter().for_each(|w| taskbar::stop_blinking(w.0));
             // Some windows are blank at first, without a title.
             let mut all: Vec<HWND> = ours.iter().map(|w| w.0).filter(win::is_app).collect();
             if !all.is_empty() && ours.last().is_some_and(|w| w.1.elapsed() > Duration::from_millis(800)) {
@@ -896,6 +919,10 @@ impl Desk {
         let free = || user.free();
         free()?;
         let get = |k: &str| s.get(k).filter(|v| !v.is_null());
+        let back = input::come_back(h);
+        if ["click", "hover", "drag"].iter().any(|k| get(k).is_some()) && !back? {
+            return Err(input::TAKEN.into());
+        }
         if ["wait", "wait_for", "look", "read"].iter().all(|k| get(k).is_none()) {
             if get("scroll").is_none() {
                 self.works[i].let_it_load();
@@ -1004,9 +1031,11 @@ impl Desk {
             if uia::ignores_the_mouse(input::deepest(h, p)) {
                 return Err("This program only notices the real mouse, so hovering does nothing here.".into());
             }
-            input::hover(h, p)?;
-            if input::is_firefox(h) {
-                run.notes.push("Firefox forgets a hover at once when the user's own pointer isn't there, so a menu that needs it may not stay open.".into());
+            if input::is_firefox(h) && input::user_shares_focus(h) {
+                input::wait_for_the_mouse(h)?;
+            }
+            if !input::hover(h, p)? {
+                run.notes.push("This window forgets a hover at once, because the user's own pointer isn't there. What came up under yours may be gone again.".into());
             }
         } else if let Some(ms) = get("wait") {
             let ms = ms.as_u64().ok_or("Wait needs milliseconds.")?.min(30_000);
@@ -1084,6 +1113,7 @@ impl Desk {
                 return Err(format!("No \"{what}\" within {seconds} s."));
             }
             free()?;
+            let _ = input::come_back(self.works[i].h);
             wait(50);
         }
     }
@@ -1196,8 +1226,16 @@ impl Desk {
         self.fitting.clear();
         let (mut done, mut failed) = (0, false);
         for (n, s) in steps.iter().enumerate() {
-            let result = self.step(i, n, s, &mut run);
-            input::stop_blinking(h);
+            let mut result = self.step(i, n, s, &mut run);
+            // The user's pointer may just have closed the menu that this is about. Nothing has been pressed then.
+            let pointed = ["click", "hover"].iter().any(|k| s.get(k).is_some_and(|v| !v.is_null()));
+            for more in (0..4).rev() {
+                if !pointed || result.is_ok() || !input::is_lost(h) {
+                    break;
+                }
+                result = if more > 0 { self.step(i, n, s, &mut run) } else { Err(input::TAKEN.into()) };
+            }
+            taskbar::stop_blinking(h);
             if run.due.is_some_and(|p| std::ptr::eq(p, &AT_THE_END)) {
                 self.works[i].acted = Some(Instant::now());
             }
@@ -1220,6 +1258,7 @@ impl Desk {
             (a, b) => format!("{a} of {b} steps"),
         };
         let mut text = if failed && done == 0 { String::new() } else { format!("Did {what} ({took} ms). ") };
+        let _ = input::come_back(h);
         // What Claude has looked at or read in the last step doesn't need another picture.
         let seen = !failed && steps.last().is_some_and(|s| ["look", "read"].iter().any(|k| s.get(k).is_some_and(|v| !v.is_null())));
         let calm = match run.due.take() {
@@ -1227,7 +1266,7 @@ impl Desk {
             None if win::gone(h) => Err("The window was closed.".into()),
             None => Ok(None),
         };
-        input::stop_blinking(h);
+        taskbar::stop_blinking(h);
         match calm {
             Err(why) => text += &why,
             Ok(_) if seen => self.works[i].view = run.made.or(self.works[i].view),

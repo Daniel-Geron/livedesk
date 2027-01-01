@@ -97,6 +97,13 @@ fn registered(root: HKEY, key: &str, name: &str) -> Option<String> {
     read.is_ok().then(|| String::from_utf16_lossy(&text[..(bytes / 2).saturating_sub(1) as usize]))
 }
 
+/// A number among the user's settings in the registry.
+pub fn setting(key: &str, name: &str) -> Option<u32> {
+    let (mut n, mut bytes) = (0u32, 4);
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut n as *mut _ as *mut _), Some(&mut bytes)) };
+    read.is_ok().then_some(n)
+}
+
 /// Whether something on this PC opens addresses that start like this, for example "ms-settings:".
 fn opens(scheme: &str) -> bool {
     !scheme.is_empty() && !scheme.contains('\\') && registered(HKEY_CLASSES_ROOT, scheme, "URL Protocol").is_some()

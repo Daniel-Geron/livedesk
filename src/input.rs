@@ -3,15 +3,16 @@
 //!
 //! Every program thread has its own active window, keyboard focus and key state. So a window in the
 //! background can have the focus inside its own thread while the user's window keeps the real one.
-use crate::pointer;
 use crate::win::*;
-use std::sync::Mutex;
+use crate::{pointer, user};
+use std::sync::{Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -104,13 +105,6 @@ pub fn focus_quietly(top: HWND) -> Result<(), String> {
         let _ = AttachThreadInput(me, tid, false);
     }
     Ok(())
-}
-
-/// Chromium, for one, wants to come to the front at every click. Windows doesn't let it, but makes its
-/// taskbar button blink red instead. Stopped within a second, that leaves no trace.
-pub fn stop_blinking(top: HWND) {
-    let f = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd: top, dwFlags: FLASHW_STOP, uCount: 0, dwTimeout: 0 };
-    let _ = unsafe { FlashWindowEx(&f) };
 }
 
 fn refused() -> String {
@@ -268,6 +262,32 @@ fn mouse_flags(hold: &[u16]) -> usize {
     hold.iter().map(|k| match k { 0x10 => 4, 0x11 => 8, _ => 0 }).sum()
 }
 
+/// A window that believes Claude's pointer is in it, until it leaves.
+struct Inside {
+    h: isize,
+    /// In Firefox, the last places it has rested on, counted from the window's corner. A menu in a menu needs the whole way.
+    way: Vec<POINT>,
+    /// Where the user's own pointer was then, and whether it has taken Claude's out of there since.
+    user: POINT,
+    lost: bool,
+}
+
+static INSIDE: Mutex<Vec<Inside>> = Mutex::new(vec![]);
+
+fn inside_of() -> MutexGuard<'static, Vec<Inside>> {
+    INSIDE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_inside(h: HWND, now: bool) {
+    let mut all = inside_of();
+    all.retain(|w| w.h != id(h));
+    all.extend(now.then(|| Inside { h: id(h), way: vec![], user: user::mouse(), lost: false }));
+}
+
+fn is_inside(h: HWND) -> bool {
+    inside_of().iter().any(|w| w.h == id(h))
+}
+
 /// Moves Claude's pointer to a place. Windows then tells the program at once that the real pointer is
 /// somewhere else. Chromium ignores that while it has the mouse capture, so it gets that for a moment,
 /// and whatever opened under Claude's pointer stays open.
@@ -291,11 +311,178 @@ fn move_to(h: HWND, p: POINT, keys: usize) -> Result<(), String> {
     let sent = post(h, WM_MOUSEMOVE, keys, at(x, y));
     let_it_catch_up(h);
     capture(false);
+    if class.starts_with("Chrome_") {
+        set_inside(h, apart);
+    }
     sent
 }
 
-pub fn hover(top: HWND, p: POINT) -> Result<(), String> {
-    move_to(deepest(top, p), p, 0)
+/// Moves Claude's pointer in a Firefox window in which it's going to stay.
+///
+/// Firefox has one pointer for all of its windows. And whenever anything moves on the screen, Windows repeats where the
+/// user's is. If that's over another window of the same Firefox, Claude's would be taken out of this one. But Firefox
+/// skips a mouse that's still where it was, and keeps a pen apart from it. So Claude comes with a pen then.
+fn slide(h: HWND, p: POINT) -> Result<(), String> {
+    const PEN: LPARAM = LPARAM(0xFF51_5700);
+    let (me, thread, user) = (unsafe { GetCurrentThreadId() }, thread_of(h), user::mouse());
+    let theirs = unsafe { WindowFromPoint(user) };
+    if thread_of(theirs) == thread && unsafe { AttachThreadInput(me, thread, true) }.as_bool() {
+        let send = |h: HWND, p: POINT| unsafe {
+            let (x, y) = inside(h, p);
+            SendMessageTimeoutW(h, WM_MOUSEMOVE, WPARAM(0), at(x, y), SMTO_ABORTIFHUNG, 1000, None);
+        };
+        unsafe {
+            let before = GetMessageExtraInfo();
+            for n in 0..10 {
+                // After a click of Claude's, Firefox believes the user's mouse to be where that was. If it knows better, it skips this.
+                SetMessageExtraInfo(LPARAM(0));
+                send(theirs, user);
+                // Every message that Firefox fetches takes the pen's mark away, and while the user types, it fetches one after
+                // the other. So this waits until the mark has lasted for a moment.
+                for _ in 0..50 {
+                    SetMessageExtraInfo(PEN);
+                    sleep(ms(1));
+                    if GetMessageExtraInfo() == PEN {
+                        break;
+                    }
+                }
+                send(h, POINT { x: p.x + n % 2, y: p.y });
+                if GetMessageExtraInfo() == PEN {
+                    break; // or else Firefox may have taken it for a mouse
+                }
+            }
+            SetMessageExtraInfo(before);
+            let _ = AttachThreadInput(me, thread, false);
+        }
+    } else {
+        let (x, y) = inside(h, p);
+        post(h, WM_MOUSEMOVE, 0, at(x, y))?;
+    }
+    let_it_catch_up(h);
+    Ok(())
+}
+
+/// Whether the user's own pointer is over a window of the same program.
+fn shares_mouse(h: HWND) -> bool {
+    thread_of(unsafe { WindowFromPoint(user::mouse()) }) == thread_of(h)
+}
+
+/// A free spot on Firefox's title bar. Its menus have none, but Firefox counts their upper edge as one.
+fn title_bar(h: HWND) -> Option<POINT> {
+    let (r, dpi) = (outer_rect(h), unsafe { GetDpiForWindow(h) } as i32);
+    if !is_firefox(h) {
+        return Some(POINT { x: (r.left + r.right) / 2, y: r.top + 1 });
+    }
+    let spots = [14, 24, 34].into_iter().flat_map(|y| (r.left..r.right).rev().step_by(10).map(move |x| POINT { x, y: r.top + y * dpi / 96 }));
+    let mut button = None;
+    for p in spots {
+        match part(h, p) {
+            HTCAPTION => return Some(p),
+            HTMINBUTTON => button = button.or(Some(p)),
+            _ => {}
+        }
+    }
+    button
+}
+
+/// Claude's pointer comes into a Firefox window. Firefox asks Windows to say when the pointer leaves, and Windows says
+/// so right away, because the user's own is somewhere else. Firefox doesn't listen to that while the pointer is on its
+/// title bar, though, and after that it doesn't ask again. So this goes in over the title bar, like a real pointer.
+fn come_in(h: HWND) -> Result<(), String> {
+    if let Some(p) = title_bar(h) {
+        slide(h, p)?;
+        set_inside(h, true);
+    }
+    Ok(())
+}
+
+/// Puts Claude's pointer on something and leaves it there. Says whether the program goes on believing that.
+pub fn hover(top: HWND, p: POINT) -> Result<bool, String> {
+    let h = deepest(top, p);
+    if !class_of(h).starts_with("Mozilla") {
+        move_to(h, p, 0)?;
+        return Ok(is_inside(h));
+    }
+    if !is_inside(h) {
+        come_in(h)?;
+    }
+    let (r, user) = (outer_rect(h), user::mouse());
+    slide(h, p)?;
+    let mut all = inside_of();
+    let Some(w) = all.iter_mut().find(|w| w.h == id(h)) else { return Ok(false) };
+    if w.way.len() == 3 {
+        w.way.remove(0);
+    }
+    w.way.push(POINT { x: p.x - r.left, y: p.y - r.top });
+    w.user = user;
+    Ok(true)
+}
+
+impl Inside {
+    /// The user's own pointer has moved from one place to another. In a window of the same Firefox, that takes Claude's out
+    /// of this one.
+    fn note(&mut self, from: POINT, to: POINT) {
+        let same = |p| thread_of(unsafe { WindowFromPoint(p) }) == thread_of(HWND(self.h as *mut _));
+        self.lost |= from != to && !self.way.is_empty() && (same(from) || same(to));
+    }
+}
+
+pub fn user_moved([from, to]: [POINT; 2]) {
+    inside_of().iter_mut().for_each(|w| w.note(from, to));
+}
+
+/// Whether the user's pointer has taken Claude's out of a window where it rested on something.
+pub fn is_lost(top: HWND) -> bool {
+    let now = user::mouse();
+    inside_of().iter_mut().filter(|w| first_owner(HWND(w.h as *mut _)) == top).any(|w| {
+        w.note(w.user, now);
+        w.lost
+    })
+}
+
+pub const TAKEN: &str = "The user's mouse keeps moving in another window of the same Firefox, which has one pointer for all of them. So whatever opens under yours closes again. Try again in a moment.";
+
+/// Brings Claude's pointer back to where it was, if the user's has taken it out of a window, as soon as theirs rests. False
+/// if it doesn't: then Claude's would be taken away again at once, and the menus in their window would close, too.
+pub fn come_back(top: HWND) -> Result<bool, String> {
+    if !is_lost(top) {
+        return Ok(true);
+    }
+    let Some((h, way)) = inside_of().iter().find(|w| w.lost && first_owner(HWND(w.h as *mut _)) == top).map(|w| (HWND(w.h as *mut _), w.way.clone())) else { return Ok(true) };
+    set_inside(h, false);
+    if user_shares_focus(top) {
+        wait_for_the_mouse(top)?;
+    }
+    let (start, mut rests, mut before) = (Instant::now(), Instant::now(), user::mouse());
+    while rests.elapsed() < ms(150) {
+        if start.elapsed() > ms(3000) {
+            return Ok(false);
+        }
+        sleep(ms(10));
+        let now = user::mouse();
+        if now != before {
+            (rests, before) = (Instant::now(), now);
+        }
+    }
+    let r = outer_rect(h);
+    for p in way {
+        hover(top, POINT { x: r.left + p.x, y: r.top + p.y })?;
+        sleep(ms(120)); // some menus take their time
+    }
+    Ok(true)
+}
+
+/// Claude's pointer leaves a window and its menus, so that nothing in there goes on looking as if the mouse were on it. The
+/// program notices the user's pointer again from then on.
+pub fn leave(top: HWND) {
+    inside_of().retain(|w| {
+        let h = HWND(w.h as *mut _);
+        let there = !closed(h) && first_owner(h) != top;
+        if !there && !closed(h) {
+            let _ = unsafe { PostMessageW(Some(h), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) };
+        }
+        there
+    });
 }
 
 pub fn click(top: HWND, p: POINT, button: &str, times: u32, hold: &[u16]) -> Result<(), String> {
@@ -341,8 +528,16 @@ pub fn click(top: HWND, p: POINT, button: &str, times: u32, hold: &[u16]) -> Res
     // buttons then forget that they were pressed. What's posted in one go still gets there before that. It also
     // skips a move to where the mouse has just been.
     let at_once = is_firefox(h);
-    pointer::arrive();
-    if at_once {
+    let resting = at_once && is_inside(h);
+    if !resting || !shares_mouse(h) {
+        pointer::arrive(); // or else there's no time for that
+    }
+    if resting {
+        slide(h, POINT { x: p.x + 1, y: p.y })?;
+        if is_lost(top) {
+            return Err(TAKEN.into()); // what was here a moment ago may have closed
+        }
+    } else if at_once {
         post(h, WM_MOUSEMOVE, keys, at(x + 1, y))?;
         let_it_catch_up(h);
     } else {
@@ -367,6 +562,9 @@ pub fn click(top: HWND, p: POINT, button: &str, times: u32, hold: &[u16]) -> Res
         post(h, up, keys, at(x, y))?;
     }
     let_it_catch_up(h); // the held keys have to stay down until the program has seen the click
+    if at_once {
+        set_inside(h, false); // after a click, Firefox asks Windows again
+    }
     Ok(())
 }
 
@@ -439,6 +637,9 @@ pub fn drag(top: HWND, from: POINT, to: POINT) -> Result<(), String> {
     sleep(ms(30));
     post(h, WM_LBUTTONUP, 0, point(16))?;
     let_it_catch_up(h);
+    if is_firefox(h) {
+        set_inside(h, false);
+    }
     Ok(())
 }
 

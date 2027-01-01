@@ -7,6 +7,7 @@ mod page;
 mod picture;
 mod pointer;
 mod start;
+mod taskbar;
 mod uia;
 mod user;
 mod win;
@@ -63,7 +64,7 @@ fn tools() -> Value {
         "at": {"type": "array", "items": {"type": "number"}, "description": "Where to scroll; the middle if left out"},
         "sideways": {"type": "boolean"},
         "drag": {"type": "array", "items": {"type": "number"}, "description": "[from x, from y, to x, to y], for sliders, drawing and selecting text. Not for dragging files or links"},
-        "hover": with(spot, "[x, y] or a name; the pointer stays there until the next step"),
+        "hover": with(spot, "[x, y] or a name; puts the pointer there without clicking. What opens then stays open for the next steps"),
         "wait_for": {"type": "string", "description": "A text that has to show up anywhere in the page or in the title, or \"change\""},
         "seconds": {"type": "number", "description": "How long to wait_for it, 10 if left out"},
         "wait": {"type": "number", "description": "At most this many milliseconds, less if the window has reacted and gone quiet. Rarely needed: every step already waits for that"},

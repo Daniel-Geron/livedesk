@@ -186,7 +186,7 @@ Every program thread in Windows has its own active window, focus and key state. 
 
 Pictures come from Windows' own screen capture (Windows.Graphics.Capture), which also sees windows that are covered. The names of buttons and fields come from UI Automation, the same thing screen readers use. Before Claude clicks on a name, LiveDesk scrolls it into view and looks for a spot on it that nothing else covers. What Claude opens is started by Explorer, like from the Start menu, so it has no right to come to the front.
 
-It's a single Rust program without a framework: about 5,600 lines in [`src`](src).
+It's a single Rust program without a framework: about 6,200 lines in [`src`](src).
 
 ## Privacy and safety
 
@@ -204,7 +204,9 @@ It's a single Rust program without a framework: about 5,600 lines in [`src`](src
 - Menus, drop-downs and new windows that Claude opens can be seen on your screen while they're open.
 - Programs that can't start minimized, like browsers, Notepad and Store apps, can be seen for a few hundredths of a second before they go behind your windows. If you're in the same browser, its new window even is in front for that long. LiveDesk first waits for a pause in your typing, but for 6 seconds at most.
 - You and Claude share one clipboard.
-- Dragging files or links, and drawing in Paint and other WinUI programs, only work with the real mouse. In Firefox, menus that open when you hover close again at once.
+- Dragging files or links, and drawing in Paint and other WinUI programs, only work with the real mouse.
+- Hovering lasts in Firefox, and in Chrome, Edge and programs built on them while you're in another program. Most others forget it at once.
+- LiveDesk keeps programs from blinking in the taskbar because of Claude. But one that isn't pinned there and has only one window can still blink for a few seconds when Claude opens a dialog in it.
 - A few programs go by where your real pointer is and ignore Claude's clicks, like the grid in Character Map. The keyboard works there.
 - Store apps like Settings take clicks, scrolling and filled-in fields, but no typing or shortcuts.
 - Only Firefox says when it's loading a page. In other browsers, Claude has to wait for a text that only the new page has.

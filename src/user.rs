@@ -1,8 +1,10 @@
 //! Staying out of the user's way: noticing when they come into Claude's window, and giving them the
 //! front back when a program takes it because of something Claude did.
 use crate::desk::STOP;
+use crate::taskbar::{self, Buttons};
 use crate::uia::short;
 use crate::{input, win};
+use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::sleep;
@@ -10,6 +12,7 @@ use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -23,15 +26,22 @@ struct Turn {
     /// The window Claude works in, its program, and whether a call is running.
     h: HWND,
     process: u32,
+    /// The programs Claude has worked in since this began. A dialog can be from another one than its window.
+    programs: Vec<u32>,
+    /// What has begun to blink in the taskbar, and when, as long as it's not clear why.
+    blinking: Vec<(HWND, Instant)>,
     running: bool,
     /// While Claude is opening something: words that its window is likely to have in its title.
     opening: Option<String>,
-    /// Whether the thread that looks after all this is there.
+    /// Whether the thread that looks after all this is there, and whether it has to stop because livedesk ends.
     watched: bool,
+    over: bool,
     /// The window the user is in, whether that's the one Claude works in, and whether they came in just now.
     front: HWND,
     inside: bool,
     came: bool,
+    /// Where their pointer is.
+    mouse: POINT,
     /// When they last did anything, when they last went to another window (and to which one, if they clicked
     /// on it), and when they pressed something that can open one (so not when they were only typing).
     input: u32,
@@ -77,14 +87,16 @@ pub fn busy_in(h: HWND) -> bool {
     win::is_part_of(unsafe { GetForegroundWindow() }, h) && now.wrapping_sub(last_input()) < 4000
 }
 
+/// Where the user's own pointer is.
+pub fn mouse() -> POINT {
+    let mut p = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    p
+}
+
 /// Waits for a moment in which the user isn't typing, though not forever. This only looks at when they last
 /// pressed something, not at what.
 pub fn wait_for_a_pause() {
-    let mouse = || {
-        let mut p = POINT::default();
-        let _ = unsafe { GetCursorPos(&mut p) };
-        p
-    };
     let (start, mut typed, mut before) = (Instant::now(), last_input(), mouse());
     while unsafe { GetTickCount() }.wrapping_sub(typed) < 1000 && start.elapsed() < Duration::from_secs(6) && !STOP.load(Ordering::Relaxed) {
         sleep(Duration::from_millis(10));
@@ -113,6 +125,7 @@ impl User {
         let mut t = self.turn();
         if !t.watched {
             (t.switched, t.presses, t.sent_back) = (None, vec![], vec![]);
+            (t.programs, t.blinking, t.mouse) = (vec![], vec![], mouse());
             // While nobody was watching, Windows went on collecting what was pressed. Asking for it here keeps an old
             // click from passing for a new one, as if the user had just come into a window themselves.
             let ago = unsafe { GetTickCount() }.wrapping_sub(last_input()) as u64;
@@ -124,6 +137,11 @@ impl User {
             t.front = unsafe { GetForegroundWindow() };
         }
         (t.h, t.process, t.running, t.opening) = (h, win::process_of(h), true, None);
+        for program in [h, win::first_owner(h)].map(win::process_of) {
+            if program != 0 && !t.programs.contains(&program) {
+                t.programs.push(program);
+            }
+        }
         (t.inside, t.came) = (win::is_part_of(t.front, h), false);
         (t.input, t.windows) = (last_input(), win::all());
         t.above = win::above(h);
@@ -193,38 +211,77 @@ impl User {
         notes
     }
 
+    /// livedesk ends. Waits until everything is back that's kept away from the user.
+    pub fn finish(&self) {
+        self.turn().over = true;
+        let start = Instant::now();
+        while self.turn().watched && start.elapsed() < Duration::from_secs(1) {
+            sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Runs beside the calls until half a minute after Claude's last press, since programs can start slowly.
     fn look_after(&self) {
-        let clicks = Clicks::listen();
+        let (ears, mut buttons) = (Ears::listen(), Buttons::new());
         loop {
             let mut t = self.turn();
-            if !t.running && input::presses().last().is_none_or(|p| p.elapsed() > Duration::from_secs(30)) {
-                t.watched = false;
+            if t.over || !t.running && input::presses().last().is_none_or(|p| p.elapsed() > Duration::from_secs(30)) {
+                drop(buttons); // first, because livedesk may be gone right after this
                 t.let_front_go();
+                t.watched = false;
                 return;
             }
-            t.watch(&clicks);
+            t.watch(&ears, &mut buttons);
             let pause = if t.running { 2 } else { 10 };
             drop(t);
-            sleep(Duration::from_millis(pause));
+            // News about windows can't wait that long.
+            unsafe { MsgWaitForMultipleObjectsEx(None, pause, QS_POSTMESSAGE | QS_SENDMESSAGE, MWMO_INPUTAVAILABLE) };
         }
     }
 }
 
-/// Hears every press of a mouse button, however short, without delaying anything.
-struct Clicks(HWND);
+/// What has happened since the last time.
+#[derive(Default)]
+struct Heard {
+    /// Whether a mouse button was pressed.
+    click: bool,
+    /// The windows that have begun to blink in the taskbar.
+    blinking: Vec<HWND>,
+    /// The windows that a program has made, and whether that was a while ago and it's showing them now.
+    windows: Vec<(HWND, bool)>,
+}
 
-impl Clicks {
-    fn listen() -> Clicks {
+/// Hears every press of a mouse button, however short, every taskbar button that starts to blink, and every new window,
+/// without delaying anything.
+struct Ears {
+    h: HWND,
+    /// The number of the message with which Windows tells about the taskbar.
+    shell: u32,
+    hook: HWINEVENTHOOK,
+}
+
+thread_local!(static WINDOWS: RefCell<Vec<(HWND, bool)>> = const { RefCell::new(vec![]) });
+
+extern "system" fn window_news(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
+    if event != EVENT_OBJECT_DESTROY && object == OBJID_WINDOW.0 && child == 0 && win::is_framed(h) {
+        WINDOWS.with_borrow_mut(|all| all.push((h, event == EVENT_OBJECT_SHOW)));
+    }
+}
+
+impl Ears {
+    fn listen() -> Ears {
         extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             unsafe { DefWindowProcW(h, m, w, l) }
         }
         unsafe {
             let class = WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: w!("livedesk"), ..Default::default() };
             RegisterClassW(&class);
-            let h = CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap_or_default();
+            // A real window, though never shown: the other kind, for messages only, isn't told about the taskbar.
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.lpszClassName, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap_or_default();
             let _ = Self::register(RIDEV_INPUTSINK, h);
-            Clicks(h)
+            let _ = RegisterShellHookWindow(h);
+            let hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(window_news), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            Ears { h, shell: RegisterWindowMessageW(w!("SHELLHOOK")), hook }
         }
     }
 
@@ -233,29 +290,36 @@ impl Clicks {
         unsafe { RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32) }
     }
 
-    /// Whether there was one since the last time.
-    fn any(&self) -> bool {
-        let (mut found, mut m) = (false, MSG::default());
+    fn hear(&self) -> Heard {
+        let (mut heard, mut m) = (Heard::default(), MSG::default());
         unsafe {
-            while PeekMessageW(&mut m, Some(self.0), 0, 0, PM_REMOVE).as_bool() {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == WM_INPUT {
                     let (mut data, mut size) = (RAWINPUT::default(), size_of::<RAWINPUT>() as u32);
                     GetRawInputData(HRAWINPUT(m.lParam.0 as *mut _), RID_INPUT, Some(&mut data as *mut _ as *mut _), &mut size, size_of::<RAWINPUTHEADER>() as u32);
                     let presses = (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN) as u16;
-                    found |= data.header.dwType == RIM_TYPEMOUSE.0 && data.data.mouse.Anonymous.Anonymous.usButtonFlags & presses != 0;
+                    heard.click |= data.header.dwType == RIM_TYPEMOUSE.0 && data.data.mouse.Anonymous.Anonymous.usButtonFlags & presses != 0;
+                } else if m.message == self.shell && m.wParam.0 as u32 == HSHELL_REDRAW | HSHELL_HIGHBIT {
+                    heard.blinking.push(HWND(m.lParam.0 as *mut _));
                 }
                 DispatchMessageW(&m);
             }
-            // The same again in the plain way, for clicks that come from other programs or touch.
-            found | pressed(&BUTTONS)
         }
+        // The same again in the plain way, for clicks that come from other programs or touch.
+        heard.click |= pressed(&BUTTONS);
+        heard.windows = WINDOWS.take();
+        heard
     }
 }
 
-impl Drop for Clicks {
+impl Drop for Ears {
     fn drop(&mut self) {
         let _ = Self::register(RIDEV_REMOVE, HWND::default());
-        let _ = unsafe { DestroyWindow(self.0) };
+        unsafe {
+            let _ = UnhookWinEvent(self.hook);
+            let _ = DeregisterShellHookWindow(self.h);
+            let _ = DestroyWindow(self.h);
+        }
     }
 }
 
@@ -284,6 +348,11 @@ fn because_of_claude(claude: &[u64], user: &[u64], same_program: bool, started: 
         Some(_) => claude <= 3000 && (idle || claude < user) && !insists,
         None => just_now && (idle || same_program && open) || idle && (same_program || claude <= 3000) && !insists,
     }
+}
+
+/// How long ago each of these was, in ms.
+fn ago(all: &[Instant]) -> Vec<u64> {
+    all.iter().map(|t| t.elapsed().as_millis() as u64).collect()
 }
 
 /// So long after a press (in ms), what a program does is a reaction to it.
@@ -315,10 +384,17 @@ impl Turn {
 
     /// Has to be called all the time. When a window comes to the front because of something Claude did,
     /// the user gets theirs back at once.
-    fn watch(&mut self, clicks: &Clicks) {
+    fn watch(&mut self, ears: &Ears, buttons: &mut Buttons) {
         unsafe {
             let front = GetForegroundWindow(); // first, so that the click or key that brought it here isn't missed
-            let (click, switching) = (clicks.any(), pressed(&SWITCHING));
+            let (heard, switching) = (ears.hear(), pressed(&SWITCHING));
+            let click = heard.click;
+            self.calm_the_taskbar(buttons, heard);
+            buttons.look_after(front);
+            let before = std::mem::replace(&mut self.mouse, mouse());
+            if self.mouse != before {
+                input::user_moved([before, self.mouse]);
+            }
             if pressed(&OPENING) | switching | click {
                 self.presses.retain(|t| (50..60_000).contains(&t.elapsed().as_millis()));
                 self.presses.push(Instant::now());
@@ -332,9 +408,7 @@ impl Turn {
                 self.switched = Some((Instant::now(), None));
             }
             if click {
-                let mut p = POINT::default();
-                let _ = GetCursorPos(&mut p);
-                let there = win::root(WindowFromPoint(p));
+                let there = win::root(WindowFromPoint(mouse()));
                 if there != self.front {
                     self.switched = Some((Instant::now(), Some(there).filter(|w| win::is_program(*w))));
                     // A busy window only comes to the front a while after the click, but it's theirs from now on.
@@ -372,6 +446,43 @@ impl Turn {
         }
     }
 
+    /// A program that wants to come to the front because of Claude and isn't let blinks in the taskbar instead, until the
+    /// user clicks on it. This sees to it that they don't notice any of that.
+    fn calm_the_taskbar(&mut self, buttons: &mut Buttons, heard: Heard) {
+        for (w, shown) in heard.windows {
+            let programs = [w, win::first_owner(w)].map(win::process_of);
+            if !programs.iter().any(|p| self.programs.contains(p)) && !self.is_opened(w) {
+                if !shown || !self.has_led_to(programs[0]) {
+                    continue;
+                }
+                self.programs.push(programs[0]);
+            }
+            // The program the user is in may come to the front, so it doesn't blink. And this window may well be theirs.
+            if !programs.contains(&win::process_of(self.front)) {
+                buttons.expect(w, shown);
+            }
+        }
+        let gave_back = self.sent_back.last().is_some_and(|s| s.1.elapsed() < Duration::from_secs(2));
+        let mut all = std::mem::take(&mut self.blinking);
+        all.extend(heard.blinking.into_iter().map(|h| (h, Instant::now())));
+        all.retain(|(h, since)| {
+            let claudes = self.programs.contains(&win::process_of(*h)) || self.is_opened(*h) || gave_back && *h == self.front;
+            if claudes {
+                taskbar::stop_blinking(*h);
+                buttons.blinked(*h);
+            }
+            // When Claude opens something, its program isn't known at first.
+            !claudes && since.elapsed() < Duration::from_secs(3)
+        });
+        self.blinking = all;
+    }
+
+    /// Whether a program has only just been started by the one Claude works in, and because of Claude.
+    fn has_led_to(&self, program: u32) -> bool {
+        let started = win::just_started(program, self.process).map(|(age, ours)| (age.as_millis() as u64, ours));
+        started.is_some() && because_of_claude(&ago(&input::presses()), &ago(&self.presses), false, started, false, false)
+    }
+
     /// Whether a window is new while Claude is opening something. Most likely it's what Claude opened then.
     fn is_opened(&self, h: HWND) -> bool {
         self.opening.is_some() && !self.windows.contains(&h)
@@ -396,7 +507,6 @@ impl Turn {
         // Coming back several times in a row is one attempt.
         let late: Vec<Instant> = before.filter(|s| !s.2).map(|s| s.1).collect();
         let attempts = (0..late.len()).filter(|n| *n == 0 || late[*n] - late[n - 1] > Duration::from_millis(500)).count();
-        let ago = |all: &[Instant]| all.iter().map(|t| t.elapsed().as_millis() as u64).collect::<Vec<_>>();
         let started = win::just_started(program, self.process).filter(|_| !same).map(|(age, ours)| (age.as_millis() as u64, ours));
         because_of_claude(&ago(&presses), &ago(&self.presses), same, started, front_is_open(), attempts >= 2)
     }

@@ -98,7 +98,16 @@ pub fn scroll(h: HWND, p: POINT, by: POINT) -> Option<bool> {
     ask_aside(h, 2000, move |h| unsafe {
         const FOCUSABLE: i32 = 0x10_0000; // which Firefox says of everything that scrolls
         let height = |r: RECT| r.bottom - r.top;
-        let all: Vec<IAccessible> = outwards(thing(window(h)?.accHitTest(p.x, p.y)?)?).collect();
+        // A page that has only just opened says at first that there's nothing anywhere.
+        let mut found = window(h)?.accHitTest(p.x, p.y)?;
+        for _ in 0..20 {
+            if found.Anonymous.Anonymous.vt != VT_EMPTY {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            found = window(h)?.accHitTest(p.x, p.y)?;
+        }
+        let all: Vec<IAccessible> = outwards(thing(found)?).collect();
         let Some(page) = all.iter().rposition(|t| role(t) == DOCUMENT) else { return Ok(false) };
         for (n, around) in all[..=page].iter().enumerate() {
             // Links, buttons, fields and the like are focusable, too.

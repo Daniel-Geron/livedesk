@@ -1,6 +1,6 @@
 [package]
 name = "livedesk"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Gives Claude a live view of a window, and its own mouse and keyboard in it"
 license = "MIT"
@@ -19,7 +19,7 @@ windows = { version = "0.62.2", features = [
   "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemInformation",
   "Win32_System_Threading", "Win32_System_Variant",
   "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
-  "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+  "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

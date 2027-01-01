@@ -102,7 +102,7 @@ call, and 25 seconds with `read`.
 | Typed text doesn't arrive, in Notepad after one of its menus | The focus is still in the menu bar. Click into the text by position, then type |
 | This kind of app takes no typed text or shortcuts (Store apps like Settings) | `set`, clicks and single keys |
 | Completely covered, so it has stopped drawing | The picture may be old, and a web page may be missing its buttons and fields. Ask the user to uncover a corner of the window |
-| A menu in Firefox that only opens on hover | It closes at once. Click its entry by name, or `open` the address behind it |
+| A menu or button that only shows while the mouse is on something | `hover` over that, then `click` what came up, in the same call. It lasts in browsers and programs built on them; most others forget it at once |
 | Dragging files or links, drawing in Paint | Only works with the real mouse. Move files on the command line, and leave the rest to the user |
 
 ## At the end

@@ -633,6 +633,10 @@ fn fit(wanted: &str, name: &str) -> Option<u8> {
 }
 const PARTLY: u8 = 3;
 
+fn is_address(text: &str) -> bool {
+    text.contains(['.', ':', '/']) && !text.contains(char::is_whitespace)
+}
+
 /// The same for something that's to be clicked. What does something comes before what only shows something. From
 /// UNSURE on, it's a guess: either a click does nothing there, or the name is only a part of a word.
 fn rank(fit: u8, passive: bool, idle: bool) -> u8 {
@@ -643,7 +647,13 @@ const UNSURE: u8 = 10;
 /// The one thing with this name. When several fit equally well, all of those. `sure` leaves out mere guesses.
 pub fn pick(all: Vec<Control>, wanted: &str, field: bool, sure: bool) -> Result<Control, Vec<Control>> {
     let usable = |c: &Control| c.area() > 0 && (!field || is_field(c.kind));
-    let ranked = |c: Control| Some((rank(fit(wanted, &c.name)?, c.passive() && !field, c.idle && !field), c));
+    // The address in a browser's address bar often has the name of something on the page in it, or of what has just been there.
+    let bars: Vec<RECT> = all.iter().filter(|c| matches!(c.kind, "field" | "drop-down") && is_address(&c.value)).map(|c| c.rect).collect();
+    let address = |c: &Control| c.passive() && is_address(&c.name) && bars.iter().any(|r| holds(r, c.middle()));
+    let ranked = |c: Control| {
+        let fit = fit(wanted, &c.name).filter(|fit| *fit < 2 || !address(&c))?;
+        Some((rank(fit, c.passive() && !field, c.idle && !field), c))
+    };
     let mut ranked: Vec<(u8, Control)> = all.into_iter().filter(usable).filter_map(ranked).collect();
     ranked.retain(|(rank, _)| !sure || *rank < UNSURE);
     let best = ranked.iter().map(|(rank, c)| (*rank, c.layer)).min();
